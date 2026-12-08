@@ -492,6 +492,20 @@ function supabaseApi() {
       const { error } = await sb.rpc('admin_delete_user', { p_user: id });
       if (error) throw new Error(/admin_delete_user|schema cache|Could not find/i.test(error.message || '') ? 'Para borrar cuentas falta ejecutar supabase/cuentas.sql en Supabase.' : error.message);
     },
+    // v36 · RGPD: cada persona borra su propia cuenta (primero sus fotos; después la cuenta y, en cascada, todo lo suyo)
+    async deleteMyAccount(uid) {
+      for (const b of [bucket, 'brand-images']) {
+        try {
+          const { data } = await sb.storage.from(b).list(uid, { limit: 1000 });
+          const paths = (data || []).filter(f => f.name && f.id !== null).map(f => uid + '/' + f.name);
+          if (paths.length) await sb.storage.from(b).remove(paths);
+        } catch {}
+      }
+      const { error } = await sb.rpc('delete_my_account');
+      if (error) throw new Error(/FOUND_CREADOR_NO_SE_BORRA/.test(error.message || '') ? 'Una cuenta de Creador no se puede borrar desde aquí. Pásala antes a comprador desde otra cuenta de Creador.'
+        : /delete_my_account|schema cache|Could not find/i.test(error.message || '') ? 'Falta ejecutar supabase/borrar-cuenta-v36.sql en Supabase.' : error.message);
+      try { await sb.auth.signOut({ scope: 'local' }); } catch {}
+    },
     async adminSetRole(id, role) {
       const { data, error } = await sb.from('profiles').update({ role }).eq('id', id).select('id'); fail(error);
       if (!data || !data.length) throw new Error('No tienes permiso para este cambio. Comprueba que tu cuenta es de creador y que ejecutaste la última versión de schema.sql.');
@@ -749,6 +763,15 @@ function demoApi() {
       delete db.favs[id]; Object.keys(db.favs).forEach(k => { db.favs[k] = db.favs[k].filter(x => !gone.has(x)); });
       db.users = db.users.filter(x => x.id !== id); if (db.billing) delete db.billing[id];
       save();
+    },
+    async deleteMyAccount(uid) {
+      const u = db.users.find(x => x.id === uid); if (!u) throw new Error('Esa cuenta ya no existe');
+      if (u.role === 'admin') throw new Error('Una cuenta de Creador no se puede borrar desde aquí. Pásala antes a comprador desde otra cuenta de Creador.');
+      const gone = new Set(db.products.filter(p => p.brand_id === uid).map(p => p.id));
+      db.products = db.products.filter(p => p.brand_id !== uid);
+      delete db.favs[uid]; Object.keys(db.favs).forEach(k => { db.favs[k] = db.favs[k].filter(x => !gone.has(x)); });
+      db.users = db.users.filter(x => x.id !== uid); if (db.billing) delete db.billing[uid];
+      db.session = null; save();
     },
     async adminSetFeatured(id, on) { db.products.find(x => x.id === id).featured = on; save(); },
     async listFavs(uid) { return db.favs[uid] || []; },
@@ -1185,7 +1208,7 @@ function renderFoot() {
     <div><a class="logo" href="#/marcas">${esc(C.appName.slice(0, -1))}<b>${esc(C.appName.slice(-1))}</b></a><p>${T('foot.text', C.tagline + '. Marcas independientes y prendas elegidas según tu estilo.')}</p></div>
     <div><h2 class="fh">Comprar</h2><ul><li><a href="#/marcas">Marcas</a></li><li><a href="#/feed">Feed</a></li><li><a href="#/explorar">Buscar prendas</a></li><li><a href="#/gustos">Test de estilo</a></li><li><a href="#/guardados">Favoritas</a></li></ul></div>
     <div><h2 class="fh">Marcas</h2><ul><li><a href="#/vender">Vende en ${esc(C.appName)}</a></li>${isBrand() ? '<li><a href="#/panel">Mi panel</a></li>' : approvalOn() ? '<li><a href="#/vender" data-act="brandsignup">Solicitar entrar</a></li>' : '<li><a href="#/vender">Crear cuenta de marca</a></li>'}</ul></div>
-    <div><h2 class="fh">${esc(C.appName)}</h2><ul><li><a href="#/vender">Cómo funciona</a></li><li data-install${canInstall() ? '' : ' hidden'}><button type="button" class="linkbtn foot-inst" data-act="install">Instalar la app</button></li>${contact}${ig}<li><a href="#/${S.user ? 'cuenta' : 'entrar'}">${S.user ? 'Mi cuenta' : 'Entrar'}</a></li></ul></div>
+    <div><h2 class="fh">${esc(C.appName)}</h2><ul><li><a href="#/nosotros">Quiénes somos</a></li><li><a href="#/vender">Cómo funciona</a></li><li data-install${canInstall() ? '' : ' hidden'}><button type="button" class="linkbtn foot-inst" data-act="install">Instalar la app</button></li>${contact}${ig}<li><a href="#/${S.user ? 'cuenta' : 'entrar'}">${S.user ? 'Mi cuenta' : 'Entrar'}</a></li></ul></div>
   </div><div class="legal"><span>© ${year} ${esc(C.appName)}</span><span>${T('foot.legal', 'La compra se realiza en la tienda de cada marca.')}</span>
     <nav class="legal-links" aria-label="Información legal"><a href="aviso-legal.html">Aviso legal</a><a href="privacidad.html">Privacidad</a><a href="cookies.html">Cookies</a><button type="button" class="linkbtn" data-ck="open">Configurar cookies</button></nav></div>
   <p class="fword" aria-hidden="true">${esc(C.appName)}</p></div>`;
@@ -1905,8 +1928,81 @@ VIEWS.cuenta = () => {
       <div><dt>Tus gustos</dt><dd>${hasTaste() ? `<div class="chips">${S.taste.styles.map(s => `<span class="tag">${esc(s)}</span>`).join('')}${S.taste.cats.map(s => `<span class="tag">${esc(s)}</span>`).join('')}<span class="tag">hasta ${S.taste.budget} ${esc(C.currency)}</span></div>` : '<span class="muted">Aún no has hecho el test de estilo.</span>'}</dd></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn ghost small" href="#/gustos">${hasTaste() ? 'Editar mis gustos' : 'Hacer el test'}</a><a class="btn ghost small" href="#/nueva-clave">Cambiar contraseña</a><a class="btn ghost small" href="#/guardados">Mis guardados</a>${isBrand() ? '<a class="btn small" href="#/panel">Ir a mi panel</a>' : ''}${isAdmin() ? '<a class="btn small" href="#/admin">Panel de creador</a>' : ''}</div>
     </dl></div></div>
+    ${isAdmin() ? '' : '<p class="acctdel"><a href="#/borrar-cuenta">Borrar mi cuenta</a></p>'}
     ${api.live ? '' : '<p class="muted" style="margin-top:14px;font-size:14px">Estás en modo demo: los datos viven solo en este navegador. Conecta Supabase (mira el README) para tener usuarios y productos reales.</p><p style="margin-top:10px"><button class="btn ghost small" data-act="resetdemo">Restablecer datos de demo</button> ' + (isAdmin() ? '' : '<button class="btn small" data-act="makeadmin">Activar modo creador (demo)</button>') + '</p>'}
   </div>`;
+};
+
+/* --- v36 · Borrar mi cuenta (RGPD: derecho de supresión) --- */
+VIEWS['borrar-cuenta'] = () => {
+  if (!S.user) return go('entrar');
+  const brand = isBrand(), mine = brand ? S.allProducts.filter(p => p.brand_id === S.user.id).length : 0;
+  if (isAdmin()) {
+    view.innerHTML = `<div class="wrap page has-tabbar"><div class="auth narrow-auth"><h1 style="font-size:clamp(32px,4vw,44px)">Borrar la cuenta</h1>
+      <p class="muted">Una cuenta de Creador no se puede borrar desde aquí, para que la web nunca se quede sin nadie que la gestione. Si de verdad quieres borrarla, pide a otra cuenta de Creador que la pase a comprador y vuelve a esta página.</p>
+      <p><a class="btn ghost" href="#/cuenta">Volver a mi cuenta</a></p></div></div>`;
+    return;
+  }
+  const what = brand
+    ? `<li>Tu página de marca, tu logo y tu portada.</li><li>Tus ${mine} ${mine === 1 ? 'prenda' : 'prendas'} con sus fotos.</li><li>Tus estadísticas y tus mensajes con ${esc(C.appName)}.</li><li>Tu solicitud para entrar como marca.</li>`
+    : `<li>Tus gustos del test de estilo.</li><li>Tus prendas guardadas y las marcas que sigues.</li>`;
+  view.innerHTML = `<div class="wrap page has-tabbar"><div class="auth narrow-auth">
+    <h1 style="margin-bottom:10px;font-size:clamp(32px,4vw,44px)">Borrar mi cuenta</h1>
+    <p class="muted" style="margin:0 0 18px">Cuenta: <b>${esc(S.user.email)}</b></p>
+    <div class="card-box delbox">
+      <p><b>Se borrará para siempre:</b></p>
+      <ul>${what}<li>Tu correo y tu contraseña de ${esc(C.appName)}.</li></ul>
+      <p class="muted">No se puede deshacer. Si más adelante quieres volver, podrás crear una cuenta nueva${brand ? ' (como marca tendrás que volver a solicitar entrar)' : ''}.</p>
+      <form id="delForm" novalidate>
+        <label class="field"><span>Para confirmar, escribe <b>BORRAR</b></span><input id="del-word" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+        <p class="msg" id="delmsg" role="alert"></p>
+        <button class="btn danger-solid block" type="submit" id="delsend">Borrar mi cuenta para siempre</button>
+      </form>
+      <p style="margin-top:14px"><a href="#/${brand ? 'panel' : 'cuenta'}">Mejor no, volver</a></p>
+    </div></div></div>`;
+  $('#delForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const m = $('#delmsg'), btn = $('#delsend'); m.className = 'msg';
+    if ($('#del-word').value.trim().toUpperCase() !== 'BORRAR') { m.classList.add('err'); m.textContent = 'Escribe BORRAR (en mayúsculas o minúsculas) para confirmar.'; return; }
+    btn.disabled = true; btn.textContent = 'Borrando…';
+    try {
+      await api.deleteMyAccount(S.user.id);
+      stopChatWatch(); S.chat = { brand: null, product: null, draft: '', thread: [] }; S.billing = null; S.editMode = false; S.textDraft = {}; S.colorDraft = null;
+      try { await api.signOut(); } catch {}
+      S.user = null; S.profile = null; S.favs = guestFavs(); S.editing = null;
+      try { localStorage.removeItem('found_taste'); } catch {}
+      await refreshProducts().catch(() => {});
+      renderNav(); toast('Tu cuenta se ha borrado. Gracias por haber pasado por ' + C.appName + '.'); go('marcas');
+    } catch (err) { m.classList.add('err'); m.textContent = traduce(err.message); btn.disabled = false; btn.textContent = 'Borrar mi cuenta para siempre'; }
+  });
+};
+
+/* --- v36 · Quiénes somos --- */
+VIEWS.nosotros = () => {
+  view.innerHTML = `<div class="wrap">
+    <section class="hero vhero about-hero"><div>
+      <span class="eyebrow">${T('about.eyebrow', 'Quiénes somos')}</span>
+      <h1>${T('about.title', 'Hay marcas buenísimas que *nadie encuentra*.')}</h1>
+      <p class="lead">${T('about.lead', C.appName + ' nace en A Coruña para cambiar eso: un sitio donde descubrir marcas de ropa pequeñas e independientes, elegidas según tu estilo.')}</p>
+    </div></section></div>
+    <section class="section tint"><div class="wrap">
+      <div class="sec-head"><div><span class="eyebrow">${T('about.why', 'Por qué existe')}</span><h2>${T('about.whytitle', 'Lo pequeño se pierde entre *lo grande*.')}</h2></div></div>
+      <div class="about-text">
+        <p>${T('about.p1', 'Cada día salen marcas con prendas cuidadas, hechas en tiradas cortas y con una historia detrás. Pero entre los gigantes de la moda y los algoritmos de las redes, casi nadie llega a verlas.')}</p>
+        <p>${T('about.p2', 'Nosotros somos un equipo joven de A Coruña que compra y viste así, y queríamos un sitio que juntara esas marcas y te enseñara primero las que van contigo.')}</p>
+      </div></div></section>
+    <section class="section"><div class="wrap">
+      <div class="sec-head"><div><span class="eyebrow">${T('about.how', 'Cómo lo hacemos')}</span><h2>${T('about.howtitle', 'Tres cosas que *no cambiamos*.')}</h2></div></div>
+      <div class="steps">
+        <div class="step"><h3>${T('about.v1', 'Elegimos cada marca')}</h3><p>${T('about.v1t', 'No entra cualquiera: revisamos cada marca a mano antes de publicarla.')}</p></div>
+        <div class="step"><h3>${T('about.v2', 'Tu estilo, primero')}</h3><p>${T('about.v2t', 'Con el test de estilo ordenamos las prendas según lo que encaja contigo, no según quién paga más.')}</p></div>
+        <div class="step"><h3>${T('about.v3', 'Compras a la marca')}</h3><p>${T('about.v3t', 'La compra se hace en la tienda de cada marca. Sin intermediarios y sin comisiones por venta.')}</p></div>
+      </div></div></section>
+    <section class="section tint"><div class="wrap">
+      <div class="hband"><div><b>${T('about.ctatitle', '¿Tienes una marca o conoces una que debería estar aquí?')}</b><span>${T('about.ctatext', 'Escríbenos o pide entrar. Nos encanta descubrir marcas nuevas.')}</span></div>
+        <a class="bandlink" href="#/vender">${T('about.cta', 'Vende en ' + C.appName)} <span aria-hidden="true">→</span></a></div>
+      ${C.contactEmail ? `<p class="muted" style="margin-top:18px">${T('about.contact', 'Para cualquier cosa:')} <a href="mailto:${esc(C.contactEmail)}">${esc(C.contactEmail)}</a></p>` : ''}
+    </div></section>`;
 };
 
 /* --- Panel de creador --- */
@@ -1928,7 +2024,7 @@ VIEWS.admin = async () => {
   await renderAdminTab();
 };
 /* ---------- pestaña Visitas ---------- */
-const PAGE_NAMES = { inicio: 'Inicio', descubrir: 'Descubrir', explorar: 'Explorar', marcas: 'Directorio de marcas', marca: 'Página de una marca', prenda: 'Ficha de una prenda', vender: 'Vende en ' + C.appName, guardados: 'Guardados', gustos: 'Test de estilo', entrar: 'Entrar / crear cuenta', cuenta: 'Cuenta', panel: 'Panel de marca', gestionar: 'Gestionar una marca', pago: 'Pago', mensajes: 'Mensajes' };
+const PAGE_NAMES = { inicio: 'Inicio', descubrir: 'Descubrir', explorar: 'Explorar', marcas: 'Directorio de marcas', marca: 'Página de una marca', prenda: 'Ficha de una prenda', vender: 'Vende en ' + C.appName, guardados: 'Guardados', gustos: 'Test de estilo', entrar: 'Entrar / crear cuenta', cuenta: 'Cuenta', panel: 'Panel de marca', gestionar: 'Gestionar una marca', pago: 'Pago', mensajes: 'Mensajes', nosotros: 'Quiénes somos', 'borrar-cuenta': 'Borrar mi cuenta' };
 const nfmt = n => NF_INT.format(Number(n || 0));
 const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
 const shortDate = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('es-ES', { day: 'numeric', month: 'short', timeZone: 'UTC' });
@@ -2761,7 +2857,7 @@ function renderPanel() {
   const ed = S.editing ? mine.find(p => p.id === S.editing) : null;
   const d = S.draft && S.draft.form ? S.draft.form : (ed ? { name: ed.name, price: ed.price, cat: ed.cat, color: ed.color, desc: ed.desc, buy_url: ed.buy_url } : { name: '', price: '', cat: C.categories[0], color: '#E6335F', desc: '', buy_url: '' });
   const act = AS ? true : isActiveBrand();
-  view.innerHTML = `<div class="wrap page has-tabbar">${AS ? actAsBarHTML(AS) : ''}<div class="pagehead"><div><span class="eyebrow">${AS ? 'Gestionando como Creador' : 'Panel de marca'}</span><h1 style="margin-top:12px">${esc(PP.brand_name || 'Tu marca')}</h1><p class="muted">${AS ? 'Lo que subas aquí se publica a nombre de la marca y sin pasar por revisión.' : 'Sube productos y mira cómo responden los compradores.' + (modOn() && !S.modMissing ? ' Cada prenda nueva la revisamos antes de mostrarla.' : '')}</p>${AS ? '' : `<p class="acctlinks"><a href="#/mensajes">Mensajes</a> · <a href="#/nueva-clave">Cambiar contraseña</a> · <button type="button" class="linkbtn" data-act="logout">Cerrar sesión</button></p>`}</div>
+  view.innerHTML = `<div class="wrap page has-tabbar">${AS ? actAsBarHTML(AS) : ''}<div class="pagehead"><div><span class="eyebrow">${AS ? 'Gestionando como Creador' : 'Panel de marca'}</span><h1 style="margin-top:12px">${esc(PP.brand_name || 'Tu marca')}</h1><p class="muted">${AS ? 'Lo que subas aquí se publica a nombre de la marca y sin pasar por revisión.' : 'Sube productos y mira cómo responden los compradores.' + (modOn() && !S.modMissing ? ' Cada prenda nueva la revisamos antes de mostrarla.' : '')}</p>${AS ? '' : `<p class="acctlinks"><a href="#/mensajes">Mensajes</a> · <a href="#/nueva-clave">Cambiar contraseña</a> · <button type="button" class="linkbtn" data-act="logout">Cerrar sesión</button> · <a href="#/borrar-cuenta">Borrar mi cuenta</a></p>`}</div>
       <div class="ph-acts">${AS ? chatBtn(PU, null, 'Mensaje') : `<a class="btn ghost small" href="#/mensajes">Mensajes <span class="tabn" data-unread${S.unread ? '' : ' hidden'}>${S.unread}</span></a>`}<a class="btn ghost small" href="#/marca/${esc(PU)}">${AS ? 'Ver su página pública' : 'Ver mi página pública'}</a></div></div>
     <div id="panel-msgs">${AS ? '' : panelMsgsHTML()}</div>
     ${act && billingOn() ? subStatusBox() : ''}
@@ -3418,7 +3514,7 @@ document.addEventListener('keydown', e => {
 const SITE_URL = (isUrl(C.siteUrl) && !/TU-USUARIO/i.test(C.siteUrl)) ? C.siteUrl.replace(/\/?$/, '/') : baseUrlNow();
 function baseUrlNow() { return location.href.split(/[?#]/)[0]; }
 const DEF_DESC = 'Descubre prendas de marcas independientes elegidas según tu estilo y tu talla. Haz el test de estilo en un minuto y compra directamente en la tienda de cada marca.';
-const PRIVATE_ROUTES = ['entrar', 'cuenta', 'panel', 'gestionar', 'admin', 'mensajes', 'pago', 'guardados', '404'];
+const PRIVATE_ROUTES = ['entrar', 'cuenta', 'borrar-cuenta', 'panel', 'gestionar', 'admin', 'mensajes', 'pago', 'guardados', '404'];
 function metaTag(attr, key) {
   let m = document.head.querySelector(`meta[${attr}="${key}"]`);
   if (!m) { m = document.createElement('meta'); m.setAttribute(attr, key); document.head.appendChild(m); }
@@ -3462,6 +3558,8 @@ function routeMeta(name, arg) {
       if (!b) return setMeta('Marca', 'Marca de moda independiente en ' + C.appName + '.');
       return setMeta(b.name + ': prendas y tienda', b.bio || `Descubre las ${b.items.length} prendas de ${b.name} en ${C.appName}.`, { ld: { '@type': 'Brand', name: b.name, url: SITE_URL + '?m=' + encodeURIComponent(b.id), ...(b.logo && !b.logo.startsWith('data:') ? { logo: b.logo } : {}), ...(b.bio ? { description: b.bio } : {}) } });
     }
+    case 'nosotros': return setMeta('Quiénes somos', C.appName + ' nace en A Coruña para que encuentres marcas de ropa pequeñas e independientes, elegidas según tu estilo.');
+    case 'borrar-cuenta': return setMeta('Borrar mi cuenta', '', { noindex: true });
     case 'vender': return setMeta('Vende tu marca de ropa', 'Publica las prendas de tu marca y llega a compradores con tu estilo. La venta se hace en tu propia tienda, sin comisiones.');
     case 'gustos': return setMeta('Test de estilo', 'Responde en un minuto y verás en cada prenda cuánto encaja contigo: estilo, categorías, presupuesto y talla.');
     case 'guardados': return setMeta('Tus guardados', 'Las prendas que has guardado en ' + C.appName + '.', { noindex: true });

@@ -2078,3 +2078,17 @@ button.ms-in:active,a.ms-in:active{transform:scale(.98)}
 .actasbar .btn.ghost { color:var(--deep-ink); border-color:color-mix(in srgb,var(--deep-ink) 40%,transparent); background:transparent; }
 .actasbar .btn.dark { background:var(--deep-ink); color:var(--deep); }
 .newbrand .row2 { margin-bottom:4px; }
+
+/* v36 · borrar mi cuenta y quiénes somos */
+.acctdel { margin-top:22px; font-size:14px; }
+.acctdel a { color:var(--muted); }
+.acctdel a:hover { color:var(--danger); }
+.delbox ul { margin:6px 0 14px; padding-left:20px; }
+.delbox li { margin:4px 0; }
+.delbox .muted { margin-bottom:16px; }
+.about-hero { grid-template-columns:minmax(0,1fr); }
+.about-hero h1 { max-width:16ch; }
+.about-hero .lead { max-width:52ch; }
+.about-text { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(18px,3vw,40px); font-size:clamp(17px,1.5vw,19px); line-height:1.6; }
+.about-text p { margin:0; }
+@media (max-width:820px) { .about-text { grid-template-columns:1fr; } }

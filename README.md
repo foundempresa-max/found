@@ -26,6 +26,8 @@ de datos gratuita en Supabase.
 | `supabase/fotos.sql` | Hasta 5 fotos por prenda |
 | `supabase/mujer-hombre-v26.sql` | Para quién es cada prenda (mujer, hombre o unisex) y qué quiere ver cada comprador (v26) |
 | `supabase/marcas-v25.sql` | Perfil de marca completo (ciudad, historia, Instagram, web, sellos, envío y devoluciones), logo y portada obligatorios y seguir marcas (v25) |
+| `supabase/borrar-cuenta-v36.sql` | Cada persona puede borrar su propia cuenta desde «Mi cuenta» (RGPD) (v36) |
+| `supabase/correo-recuperar.html` | Correo «Cambiar contraseña» en español para Supabase > Authentication > Emails > Reset Password (v36) |
 | `supabase/solicitudes.sql` | Solicitudes de marcas: las marcas piden entrar y solo crean cuenta si las apruebas (v24.7) |
 | `og.png` | Imagen que sale al compartir un enlace de la web |
 | `aviso-legal.html`, `privacidad.html`, `cookies.html` | Páginas legales. Se rellenan solas con los datos de `legal` en `config.js` |
